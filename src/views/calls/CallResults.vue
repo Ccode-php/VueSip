@@ -8,16 +8,15 @@ import callResultService from '../../services/callResultService'
 import {
     STATUS_FILTERS,
     callNote,
-    callStatus,
     formatDateTime,
     formatDuration,
-    groupRecipients,
+    groupStatus,
 } from '../../utils/callStatus'
 
 const PER_PAGE = 50
 
-const items = ref([])
-const groupedItems = computed(() => groupRecipients(items.value))
+// Server natijalarni ABONENT bo'yicha guruhlab beradi: { key, campaign, name, group_name, items: [raqamlar] }
+const groups = ref([])
 const campaigns = ref([])
 
 const loading = ref(false)
@@ -55,7 +54,7 @@ async function load() {
             buildParams({ page: page.value, per_page: PER_PAGE })
         )
 
-        items.value = Array.isArray(response.data) ? response.data : []
+        groups.value = Array.isArray(response.data) ? response.data : []
         lastPage.value = response.last_page || 1
         total.value = response.total || 0
     } catch (e) {
@@ -117,7 +116,7 @@ async function exportToExcel() {
         let current = 1
         let last = 1
 
-        // Filtrga mos hamma yozuvlarni bo'lib-bo'lib olamiz
+        // Filtrga mos hamma abonentlarni bo'lib-bo'lib olamiz
         do {
             const response = await callResultService.getAll(
                 buildParams({ page: current, per_page: 1000 })
@@ -132,20 +131,20 @@ async function exportToExcel() {
         const rows = []
         let number = 0
 
-        for (const g of groupRecipients(all)) {
+        for (const g of all) {
             g.items.forEach((item, index) => {
                 const first = index === 0
 
                 if (first) number += 1
 
-                // Abonent ma'lumoti faqat birinchi qatorda; keyingi raqam o'z qatorida
+                // Abonent ma'lumoti va holati faqat birinchi qatorda; keyingi raqam o'z qatorida
                 rows.push({
                     '#': first ? number : '',
                     'Kampaniya': first ? (g.campaign?.name || '') : '',
-                    'Abonent': first ? g.name : '',
                     'Kategoriya': first ? (g.group_name || '') : '',
+                    'Abonent': first ? g.name : '',
                     'Raqam': item.phone,
-                    'Holat': callStatus(item).label,
+                    'Holat': first ? groupStatus(g).label : '',
                     'Urinish': `${item.attempt} / ${item.max_attempts}`,
                     'Davomiyligi': formatDuration(item.duration),
                     'Boshlangan': formatDateTime(item.started_at),
@@ -237,7 +236,7 @@ onUnmounted(() => {
 
             <div v-if="loading" class="loading">Ma’lumotlar yuklanmoqda...</div>
 
-            <div v-else-if="!items.length" class="empty">
+            <div v-else-if="!groups.length" class="empty">
                 Qo‘ng‘iroq natijalari topilmadi.
             </div>
 
@@ -246,8 +245,8 @@ onUnmounted(() => {
                     <thead>
                         <tr>
                             <th>Kampaniya</th>
-                            <th>Abonent</th>
                             <th>Kategoriya</th>
+                            <th>Abonent</th>
                             <th>Telefon</th>
                             <th>Holat</th>
                             <th>Urinish</th>
@@ -258,21 +257,19 @@ onUnmounted(() => {
                     </thead>
 
                     <tbody>
-                        <tr v-for="g in groupedItems" :key="g.key">
+                        <tr v-for="g in groups" :key="g.key">
                             <td>{{ g.campaign?.name || '—' }}</td>
-                            <td><strong>{{ g.name }}</strong></td>
                             <td>{{ g.group_name || '—' }}</td>
+                            <td><strong>{{ g.name }}</strong></td>
                             <td>
                                 <div v-for="item in g.items" :key="item.id" class="cs-line">
                                     {{ item.phone }}
                                 </div>
                             </td>
                             <td>
-                                <div v-for="item in g.items" :key="item.id" class="cs-line">
-                                    <span class="cs-badge" :class="callStatus(item).cls">
-                                        {{ callStatus(item).label }}
-                                    </span>
-                                </div>
+                                <span class="cs-badge" :class="groupStatus(g).cls">
+                                    {{ groupStatus(g).label }}
+                                </span>
                             </td>
                             <td>
                                 <div v-for="item in g.items" :key="item.id" class="cs-line">
@@ -291,7 +288,7 @@ onUnmounted(() => {
                             </td>
                             <td>
                                 <div v-for="item in g.items" :key="item.id" class="cs-line">
-                                    {{ callNote(item, g.items) || '—' }}
+                                    {{ callNote(item, g.items) }}
                                 </div>
                             </td>
                         </tr>
@@ -299,9 +296,9 @@ onUnmounted(() => {
                 </table>
             </div>
 
-            <div v-if="items.length" class="cs-pager">
+            <div v-if="groups.length" class="cs-pager">
                 <span>
-                    Jami: {{ total }} ta yozuv · {{ page }} / {{ lastPage }}-sahifa
+                    Jami: {{ total }} ta abonent · {{ page }} / {{ lastPage }}-sahifa
                 </span>
 
                 <div class="cs-pager-buttons">

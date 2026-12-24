@@ -1,18 +1,49 @@
 // Qo'ng'iroq holatlari uchun yagona joy: CampaignShow va CallResults shundan foydalanadi.
 
+/**
+ * Natijalar ABONENT bo'yicha ko'rsatiladi va filtrlanadi:
+ *   answered     - raqamlaridan biri javob berdi
+ *   not_answered - hech qaysi raqam javob bermadi
+ *   active       - hali jarayonda (navbatda yoki jiringlayapti)
+ * Aniq sabab (raqam mavjud emas, ko'tarmadi, qisman eshitdi...) izohda yoziladi.
+ */
 export const STATUS_FILTERS = [
     { value: '', label: 'Barcha holatlar' },
-    { value: 'pending', label: 'Kutilmoqda' },
-    { value: 'ringing', label: 'Jiringlamoqda' },
     { value: 'answered', label: 'Javob berdi' },
-    { value: 'busy', label: 'Band' },
-    { value: 'no_answer', label: 'Javob bermadi' },
-    { value: 'failed', label: 'Xatolik' },
-    { value: 'skipped', label: 'O‘tkazib yuborildi' },
+    { value: 'not_answered', label: 'Javob bermadi' },
+    { value: 'active', label: 'Jarayonda' },
 ]
 
+/** Abonent guruhining holati (server bilan bir xil qoida). */
+export function groupState(items = []) {
+    if (items.some((i) => i.status === 'answered')) {
+        return 'answered'
+    }
+
+    if (items.some((i) => ['pending', 'ringing'].includes(i.status))) {
+        return 'active'
+    }
+
+    return 'not_answered'
+}
+
+/** Abonent uchun ko'rsatiladigan bitta holat: Javob berdi / Javob bermadi / Jarayonda. */
+export function groupStatus(group) {
+    switch (groupState(group?.items)) {
+        case 'answered':
+            return { label: 'Javob berdi', cls: 'cs-badge--ok' }
+
+        case 'active':
+            return { label: 'Jarayonda', cls: 'cs-badge--live' }
+
+        default:
+            return { label: 'Javob bermadi', cls: 'cs-badge--warn' }
+    }
+}
+
 /**
- * Bitta yozuv uchun ko'rsatiladigan holat.
+ * Bitta raqam uchun holat (eski ko'rinish). Natijalar sahifalarida endi
+ * groupStatus() ishlatiladi; boshqa joylarda kerak bo'lishi mumkin.
  * `answered` + finished_at yo'q  -> hozir suhbat ketmoqda
  * `answered` + played            -> audio oxirigacha eshitilgan
  * `answered` + !played           -> ko'tardi, lekin audio tugamasdan uzdi
@@ -104,8 +135,9 @@ export function formatTime(value) {
 }
 
 /**
- * Bitta abonentning raqamlarini (har biri alohida yozuv) bitta guruhga yig'adi.
- * Guruhlash kaliti: kampaniya + abonent.
+ * Eski yordamchi: qatorlarni abonent bo'yicha guruhlaydi.
+ * Natijalar sahifalari endi tayyor guruhlarni serverdan oladi, shuning uchun
+ * ular buni ishlatmaydi.
  */
 export function groupRecipients(items) {
     const map = new Map()
@@ -148,7 +180,7 @@ export function reasonText(raw) {
     }
 
     const m = /AMI reason (\d+)/.exec(String(raw || ''))
-    
+
     if (!m) {
         return String(raw || '')
     }
@@ -166,8 +198,10 @@ export function reasonText(raw) {
 }
 
 /**
- * Izoh matni. `siblings` - shu abonentning barcha raqamlari
- * (qaysi raqam javob berganini topish uchun).
+ * Bitta raqam uchun izoh (aniq sabab bilan):
+ *   To‘liq eshitildi / Qisman eshitildi / Raqam mavjud emas / Abonent band /
+ *   Ko‘tarmadi / Rad etdi / Xatolik ...
+ * `siblings` - shu abonentning barcha raqamlari.
  */
 export function callNote(item, siblings = []) {
     const answered = siblings.find((x) => x.status === 'answered')
@@ -179,16 +213,45 @@ export function callNote(item, siblings = []) {
 
         const order = siblings.indexOf(answered) + 1
 
-        return `${order}-raqam (${answered.phone}) javob berdi`
+        return `Kerak bo‘lmadi: ${order}-raqam (${answered.phone}) javob berdi`
     }
 
     if (item.status === 'answered') {
         if (!item.finished_at) return 'Suhbat davom etmoqda'
 
-        return item.played
-            ? 'Javob berdi, audio to‘liq eshitildi'
-            : 'Javob berdi, audio to‘liq eshitilmadi'
+        return item.played ? 'To‘liq eshitildi' : 'Qisman eshitildi'
     }
 
-    return [reasonText(item.sip_reason), item.error_message].filter(Boolean).join('. ')
+    if (item.status === 'ringing') {
+        return 'Jiringlamoqda'
+    }
+
+    if (item.status === 'pending') {
+        const at = formatTime(item.next_attempt_at)
+
+        if (Number(item.attempt) > 1) {
+            return at
+                ? `Qayta urinish kutilmoqda (${at} dan keyin)`
+                : 'Qayta urinish kutilmoqda'
+        }
+
+        return 'Navbatda'
+    }
+
+    const detail = [reasonText(item.sip_reason), item.error_message]
+        .filter(Boolean)
+        .join('. ')
+
+    if (detail) {
+        return detail
+    }
+
+    switch (item.status) {
+        case 'busy':
+            return 'Abonent band'
+        case 'no_answer':
+            return 'Ko‘tarmadi'
+        default:
+            return 'Xatolik'
+    }
 }

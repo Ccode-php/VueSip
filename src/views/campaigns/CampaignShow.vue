@@ -7,11 +7,9 @@ import { getEcho, wsState } from '../../services/echo'
 import {
     STATUS_FILTERS,
     callNote,
-    callStatus,
     formatDateTime,
     formatDuration,
-    formatTime,
-    groupRecipients,
+    groupStatus,
 } from '../../utils/callStatus'
 
 const route = useRoute()
@@ -29,8 +27,8 @@ const error = ref('')
 const starting = ref(false)
 const stopping = ref(false)
 
+// Server abonentlar bo'yicha guruhlab beradi: { key, name, group_name, items: [raqamlar] }
 const rows = ref([])
-const groupedRows = computed(() => groupRecipients(rows.value))
 const rowsLoading = ref(false)
 const page = ref(1)
 const lastPage = ref(1)
@@ -169,11 +167,16 @@ function unsubscribe() {
     channelName = null
 }
 
+// Raqam holati o'zgardi: shu raqam turgan abonent guruhini topib yangilaymiz.
+// Abonent holati (Javob berdi / Javob bermadi) raqamlardan o'zi hisoblanadi.
 function onRecipientUpdated(payload) {
-    const row = rows.value.find((item) => item.id === payload.id)
+    for (const group of rows.value) {
+        const item = group.items.find((entry) => entry.id === payload.id)
 
-    if (row) {
-        Object.assign(row, payload)
+        if (item) {
+            Object.assign(item, payload)
+            break
+        }
     }
 
     scheduleStats()
@@ -663,7 +666,7 @@ onUnmounted(() => {
                     </div>
 
                     <span class="campaign-results-count">
-                        {{ totalRows }} ta yozuv
+                        {{ totalRows }} ta abonent
                     </span>
                 </div>
 
@@ -683,8 +686,8 @@ onUnmounted(() => {
                     <table class="campaign-results-table">
                         <thead>
                             <tr>
-                                <th>Abonent</th>
                                 <th>Kategoriya</th>
+                                <th>Abonent</th>
                                 <th>Telefon</th>
                                 <th>Holat</th>
                                 <th>Urinish</th>
@@ -695,7 +698,9 @@ onUnmounted(() => {
                         </thead>
 
                         <tbody>
-                            <tr v-for="g in groupedRows" :key="g.key">
+                            <tr v-for="g in rows" :key="g.key">
+                                <td>{{ g.group_name || '—' }}</td>
+
                                 <td>
                                     <div class="campaign-result-person">
                                         <span class="campaign-result-avatar">
@@ -705,21 +710,16 @@ onUnmounted(() => {
                                     </div>
                                 </td>
 
-                                <td>{{ g.group_name || '—' }}</td>
-
-                                <td class="campaign-result-phone">{{ g.phones || '—' }}</td>
+                                <td class="campaign-result-phone">
+                                    <div v-for="item in g.items" :key="item.id" class="cs-line">
+                                        {{ item.phone }}
+                                    </div>
+                                </td>
 
                                 <td>
-                                    <div v-for="item in g.items" :key="item.id" class="cs-line">
-                                        <span v-if="g.items.length > 1" class="cs-phone-tag">{{ item.phone }}</span>
-                                        <span class="cs-badge" :class="callStatus(item).cls">
-                                            {{ callStatus(item).label }}
-                                        </span>
-                                        <span v-if="item.status === 'pending' && item.next_attempt_at"
-                                            class="cs-phone-tag">
-                                            {{ formatTime(item.next_attempt_at) }} dan keyin
-                                        </span>
-                                    </div>
+                                    <span class="cs-badge" :class="groupStatus(g).cls">
+                                        {{ groupStatus(g).label }}
+                                    </span>
                                 </td>
 
                                 <td>
@@ -742,7 +742,7 @@ onUnmounted(() => {
 
                                 <td class="cs-message">
                                     <div v-for="item in g.items" :key="item.id" class="cs-line">
-                                        {{ callNote(item, g.items) || '—' }}
+                                        {{ callNote(item, g.items) }}
                                     </div>
                                 </td>
                             </tr>
