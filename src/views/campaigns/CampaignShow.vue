@@ -47,9 +47,7 @@ function emptyStats() {
         in_call: 0,
         answered: 0,
         played: 0,
-        busy: 0,
-        no_answer: 0,
-        failed: 0,
+        not_answered: 0,
         finished: 0,
         percent: 0,
     }
@@ -320,8 +318,9 @@ const targetInfo = computed(() => {
     return type || 'Ko‘rsatilmagan'
 })
 
+// Hamma hisoblagichlar ABONENT bo'yicha (bitta abonentning raqamlari bitta hisoblanadi)
 const answeredTotal = computed(() => stats.value.answered + stats.value.in_call)
-const failedTotal = computed(() => stats.value.busy + stats.value.no_answer + stats.value.failed)
+const notAnsweredTotal = computed(() => stats.value.not_answered)
 
 const wsInfo = computed(() => {
     switch (wsState.value) {
@@ -359,9 +358,7 @@ const chips = computed(() => [
     { label: 'Suhbatda', value: stats.value.in_call },
     { label: 'Javob berdi', value: stats.value.answered },
     { label: 'To‘liq eshitdi', value: stats.value.played },
-    { label: 'Band', value: stats.value.busy },
-    { label: 'Javob bermadi', value: stats.value.no_answer },
-    { label: 'Xatolik', value: stats.value.failed },
+    { label: 'Javob bermadi', value: stats.value.not_answered },
 ])
 
 function relationName(value) {
@@ -477,7 +474,7 @@ onUnmounted(() => {
 
                 <div class="campaign-hero-stats">
                     <div>
-                        <span>Qabul qiluvchilar</span>
+                        <span>Abonentlar</span>
                         <strong>{{ stats.total }}</strong>
                     </div>
                     <div>
@@ -485,8 +482,8 @@ onUnmounted(() => {
                         <strong>{{ answeredTotal }}</strong>
                     </div>
                     <div>
-                        <span>Javobsiz / xato</span>
-                        <strong>{{ failedTotal }}</strong>
+                        <span>Javob bermaganlar</span>
+                        <strong>{{ notAnsweredTotal }}</strong>
                     </div>
                 </div>
             </section>
@@ -531,7 +528,7 @@ onUnmounted(() => {
                 <article class="campaign-show-stat-card">
                     <div class="campaign-show-stat-icon stat-icon-green">✓</div>
                     <div>
-                        <span>Yakunlangan</span>
+                        <span>Yakunlangan abonentlar</span>
                         <strong>{{ stats.finished }}</strong>
                         <small>{{ stats.total }} tadan</small>
                     </div>

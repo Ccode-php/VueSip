@@ -390,6 +390,69 @@ async function refresh() {
 onMounted(loadAll)
 
 // Excel import
+//
+// Fayl formati:   # | Kategoriya | Ism | Telefon
+//   1 | 1-kurs | Ali Valiyev | +998901234567
+// Ikki raqam bo'lsa ";" bilan ajratiladi: 998901234567;998911234567
+
+const IMPORT_COLUMNS = [
+    { key: 'category', label: 'Kategoriya', names: ['kategoriya', 'category', 'bo‘lim', 'bolim'] },
+    { key: 'name', label: 'Ism', names: ['ism', 'name', 'fio', 'f.i.o'] },
+    { key: 'phone', label: 'Telefon', names: ['telefon', 'phone', 'tel', 'raqam'] },
+]
+
+function cellText(value) {
+    return String(value ?? '').trim()
+}
+
+/**
+ * Excel jadvalini (qatorlar massivi) import qatorlariga aylantiradi.
+ * Sarlavha qatori bo'lsa ustun nomi bo'yicha o'qiladi (ustunlar tartibi muhim emas).
+ * Sarlavha bo'lmasa: "# | Kategoriya | Ism | Telefon" tartibi (yoki "#" siz 3 ustun).
+ */
+function parseImportMatrix(matrix) {
+    const lines = matrix.filter(line => line.some(cell => cellText(cell) !== ''))
+
+    if (!lines.length) return []
+
+    const header = lines[0].map(cell => cellText(cell).toLowerCase())
+    const index = {}
+    let body
+
+    for (const column of IMPORT_COLUMNS) {
+        index[column.key] = header.findIndex(cell => column.names.includes(cell))
+    }
+
+    const hasHeader = IMPORT_COLUMNS.some(column => index[column.key] >= 0)
+
+    if (hasHeader) {
+        const missing = IMPORT_COLUMNS.filter(column => index[column.key] < 0)
+
+        if (missing.length) {
+            throw new Error(
+                `Excel faylda ustun topilmadi: ${missing.map(column => column.label).join(', ')}.`
+            )
+        }
+
+        body = lines.slice(1)
+    } else {
+        const offset = lines[0].length >= 4 ? 1 : 0
+
+        index.category = offset
+        index.name = offset + 1
+        index.phone = offset + 2
+        body = lines
+    }
+
+    return body
+        .map(line => ({
+            name: cellText(line[index.name]),
+            phone: cellText(line[index.phone]),
+            category: cellText(line[index.category]),
+        }))
+        .filter(row => row.name || row.phone || row.category)
+}
+
 function openImportFile() {
     importFile.value?.click()
 }
@@ -411,29 +474,19 @@ async function handleExcelImport(event) {
             return
         }
 
-        const worksheet = workbook.Sheets[sheetName]
-        const rows = XLSX.utils.sheet_to_json(worksheet, { defval: '' })
+        const matrix = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], {
+            header: 1,
+            defval: '',
+        })
 
-        importPreview.value = rows
-            .map(row => ({
-                name: String(
-                    row['Ism'] ?? row['ism'] ?? row['Name'] ?? row['name'] ?? ''
-                ).trim(),
-                phone: String(
-                    row['Telefon'] ?? row['telefon'] ?? row['Phone'] ?? row['phone'] ?? ''
-                ).trim(),
-                category: String(
-                    row['Kategoriya'] ?? row['kategoriya'] ?? row['Category'] ?? row['category'] ?? ''
-                ).trim(),
-            }))
-            .filter(row => row.name || row.phone || row.category)
+        importPreview.value = parseImportMatrix(matrix)
 
         if (!importPreview.value.length) {
             window.alert('Excel faylda import qilinadigan qatorlar topilmadi.')
         }
     } catch (err) {
         console.error('Excel faylini o‘qish xatosi:', err)
-        window.alert('Excel faylni o‘qib bo‘lmadi.')
+        window.alert(err.message || 'Excel faylni o‘qib bo‘lmadi.')
     } finally {
         // Bir xil faylni qayta tanlashga ham ruxsat beradi.
         event.target.value = ''
@@ -464,7 +517,7 @@ async function startImport() {
     if (invalidRows.length) {
         window.alert(
             `${invalidRows.length} ta qatorda ma’lumot yetishmayapti. ` +
-            'Ism, Telefon va Kategoriya ustunlarini tekshiring.'
+            'Kategoriya, Ism va Telefon ustunlarini tekshiring.'
         )
         return
     }
@@ -500,7 +553,8 @@ async function startImport() {
     }
 }
 
-// Excel eksport: import fayli bilan bir xil ustunlar (qayta import qilsa bo'ladi)
+// Excel eksport: import fayli bilan bir xil ustunlar (# | Kategoriya | Ism | Telefon),
+// shuning uchun eksport qilingan faylni qayta import qilsa bo'ladi.
 function exportSubscribers() {
     const list = subscribers.value || []
 
@@ -517,14 +571,18 @@ function exportSubscribers() {
             cmp(a.group?.name || '', b.group?.name || '') || cmp(a.name, b.name)
         )
         .map((s) => ({
+            Kategoriya: s.group?.name || '',
             Ism: s.name,
             Telefon: (s.phones || []).map((p) => p.phone).join(';'),
-            Kategoriya: s.group?.name || '',
         }))
+
+    // "#" ustuni har bir varaqda 1 dan boshlanadi
+    const numbered = (items) =>
+        items.map((row, i) => ({ '#': i + 1, ...row }))
 
     const workbook = XLSX.utils.book_new()
 
-    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(rows), 'Barchasi')
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(numbered(rows)), 'Barchasi')
 
     // Hamma bo'limlar tanlangan bo'lsa: har bir kategoriya uchun alohida varaq ham qo'shiladi
     if (!selectedGroup.value) {
@@ -550,7 +608,7 @@ function exportSubscribers() {
             }
 
             used.add(title.toLowerCase())
-            XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(items), title)
+            XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(numbered(items)), title)
         }
     }
 
@@ -861,6 +919,7 @@ function exportSubscribers() {
                     <p>
                         {{ importPreview.length }} ta qator topildi.
                         Import qilishdan oldin ma’lumotlarni tekshiring.
+                        Fayl ustunlari: <strong># | Kategoriya | Ism | Telefon</strong>.
                         Ikkita raqam bo‘lsa, ularni <strong>;</strong> bilan ajrating
                         (masalan, 991234567;971234567).
                     </p>
@@ -876,18 +935,18 @@ function exportSubscribers() {
                     <thead>
                         <tr>
                             <th>#</th>
+                            <th>Kategoriya</th>
                             <th>Ism</th>
                             <th>Telefon</th>
-                            <th>Kategoriya</th>
                         </tr>
                     </thead>
 
                     <tbody>
                         <tr v-for="(row, index) in importPreview" :key="index">
                             <td>{{ index + 1 }}</td>
+                            <td>{{ row.category }}</td>
                             <td>{{ row.name }}</td>
                             <td>{{ row.phone }}</td>
-                            <td>{{ row.category }}</td>
                         </tr>
                     </tbody>
                 </table>
