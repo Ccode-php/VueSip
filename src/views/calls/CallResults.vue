@@ -1,7 +1,6 @@
 <!-- views/calls/CallResults.vue -->
 <script setup>
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import * as XLSX from 'xlsx'
 
 import campaignService from '../../services/campaignService'
 import callResultService from '../../services/callResultService'
@@ -103,6 +102,26 @@ watch(() => filters.search, () => {
     }, 400)
 })
 
+// Filtrga mos hamma abonentlarni bo'lib-bo'lib olamiz (eksport va chop etish uchun)
+async function fetchAllGroups() {
+    const all = []
+    let current = 1
+    let last = 1
+
+    do {
+        const response = await callResultService.getAll(
+            buildParams({ page: current, per_page: 1000 })
+        )
+
+        all.push(...(response.data || []))
+
+        last = response.last_page || 1
+        current += 1
+    } while (current <= last && all.length < 50000)
+
+    return all
+}
+
 async function exportToExcel() {
     if (!total.value) {
         alert('Eksport qilish uchun ma’lumot yo‘q.')
@@ -112,21 +131,7 @@ async function exportToExcel() {
     exporting.value = true
 
     try {
-        const all = []
-        let current = 1
-        let last = 1
-
-        // Filtrga mos hamma abonentlarni bo'lib-bo'lib olamiz
-        do {
-            const response = await callResultService.getAll(
-                buildParams({ page: current, per_page: 1000 })
-            )
-
-            all.push(...(response.data || []))
-
-            last = response.last_page || 1
-            current += 1
-        } while (current <= last && all.length < 50000)
+        const all = await fetchAllGroups()
 
         const rows = []
         let number = 0
@@ -154,20 +159,65 @@ async function exportToExcel() {
             })
         }
 
-        const worksheet = XLSX.utils.json_to_sheet(rows)
+        // exceljs: katak chiziqlari, chop etish sozlamalari va filtr bilan (xlsx kutubxonasi stil bera olmaydi)
+        const ExcelJS = (await import('exceljs')).default
+        const workbook = new ExcelJS.Workbook()
 
-        // Sarlavhada filtr tugmalari (Holat: Javob berdi / Javob bermadi / Jarayonda va h.k.)
-        const lastRow = Math.max(rows.length, 1)
-        worksheet['!autofilter'] = { ref: `A1:K${lastRow + 1}` }
-        worksheet['!cols'] = [6, 22, 18, 26, 16, 14, 10, 13, 18, 18, 48].map(wch => ({ wch }))
-        const workbook = XLSX.utils.book_new()
+        const worksheet = workbook.addWorksheet('Hisobot', {
+            views: [{ state: 'frozen', ySplit: 1 }],
+            pageSetup: {
+                paperSize: 9,                 // A4
+                orientation: 'landscape',     // yotiq
+                fitToPage: true,
+                fitToWidth: 1,                // hamma ustun bitta sahifa eniga sig'adi
+                fitToHeight: 0,               // balandligi cheksiz
+                printTitlesRow: '1:1',        // sarlavha har sahifada takrorlanadi
+                showGridLines: true,
+                horizontalCentered: true,
+                margins: { left: 0.3, right: 0.3, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 },
+            },
+        })
 
-        XLSX.utils.book_append_sheet(workbook, worksheet, 'Hisobot')
+        const columns = [
+            ['#', 6], ['Kampaniya', 22], ['Kategoriya', 18], ['Abonent', 26], ['Raqam', 16],
+            ['Holat', 14], ['Urinish', 10], ['Davomiyligi', 13], ['Boshlangan', 18], ['Tugagan', 18], ['Izoh', 48],
+        ]
 
-        XLSX.writeFile(
-            workbook,
-            `Qongiroq_natijalari_${new Date().toISOString().slice(0, 10)}.xlsx`
-        )
+        worksheet.columns = columns.map(([header, width]) => ({ header, key: header, width }))
+        worksheet.addRows(rows)
+
+        const border = {
+            top: { style: 'thin' }, left: { style: 'thin' },
+            bottom: { style: 'thin' }, right: { style: 'thin' },
+        }
+
+        worksheet.eachRow((row, rowNumber) => {
+            row.eachCell({ includeEmpty: true }, cell => {
+                cell.border = border
+                cell.alignment = { vertical: 'top', wrapText: true, horizontal: cell.col === 1 ? 'center' : 'left' }
+
+                if (rowNumber === 1) {
+                    cell.font = { bold: true }
+                    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE5E5E5' } }
+                    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true }
+                }
+            })
+        })
+
+        worksheet.autoFilter = { from: 'A1', to: `K${Math.max(rows.length, 1) + 1}` }
+
+        const buffer = await workbook.xlsx.writeBuffer()
+        const url = URL.createObjectURL(new Blob([buffer], {
+            type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        }))
+        const link = document.createElement('a')
+
+        link.href = url
+        link.download = `Qongiroq_natijalari_${new Date().toISOString().slice(0, 10)}.xlsx`
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 1000)
     } catch (e) {
         console.error(e)
         alert('Excel faylni tayyorlashda xatolik yuz berdi.')
@@ -196,14 +246,16 @@ onUnmounted(() => {
                 </p>
             </div>
 
-            <button
-                class="btn btn-primary"
-                type="button"
-                :disabled="exporting || !total"
-                @click="exportToExcel"
-            >
-                {{ exporting ? 'Tayyorlanmoqda...' : '📥 Excelga yuklash (.xlsx)' }}
-            </button>
+            <div class="actions">
+                <button
+                    class="btn btn-primary"
+                    type="button"
+                    :disabled="exporting || !total"
+                    @click="exportToExcel"
+                >
+                    {{ exporting ? 'Tayyorlanmoqda...' : '📥 Excelga yuklash (.xlsx)' }}
+                </button>
+            </div>
         </div>
 
         <div class="card">
