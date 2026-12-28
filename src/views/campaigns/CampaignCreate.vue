@@ -1,4 +1,3 @@
-
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -8,6 +7,7 @@ import sipTrunkService from '../../services/sipTrunkService'
 import subscriberService from '../../services/subscriberService'
 import subscriberGroupService from '../../services/subscriberGroupService'
 import audioService from '../../services/audioService'
+import SubscriberPicker from './SubscriberPicker.vue'
 
 const router = useRouter()
 
@@ -18,7 +18,9 @@ const error = ref('')
 const trunks = ref([])
 const audios = ref([])
 const groups = ref([])
-const subscribers = ref([])
+const picked = ref([]) // alohida tanlangan abonentlar: [{ id, name, enabled, group_name }]
+const totalActive = ref(0)
+const CHIP_LIMIT = 30
 
 const form = reactive({
     name: '',
@@ -26,7 +28,6 @@ const form = reactive({
     audio_file_id: '',
     target_type: 'all',
     group_ids: [],
-    subscriber_ids: [],
     max_concurrent_calls: 1,
     max_attempts: 1,
 })
@@ -39,11 +40,8 @@ const selectedGroups = computed(() =>
     )
 )
 
-const selectedSubscribers = computed(() =>
-    subscribers.value.filter(subscriber =>
-        form.subscriber_ids.some(id => String(id) === String(subscriber.id))
-    )
-)
+const shownGroups = computed(() => selectedGroups.value.slice(0, CHIP_LIMIT))
+const shownPicked = computed(() => picked.value.slice(0, CHIP_LIMIT))
 
 const selectedTrunk = computed(() =>
     trunks.value.find(trunk =>
@@ -66,37 +64,24 @@ const recipientDescription = computed(() => {
         return `${form.group_ids.length} ta kategoriya tanlangan`
     }
 
-    return `${form.subscriber_ids.length} ta abonent tanlangan`
+    return `${picked.value.length} ta abonent tanlangan`
 })
 
+// Abonentlar ro'yxati yuklanmaydi: sonlar serverdan (barcha faol) yoki kategoriya hisoblagichidan olinadi.
+// Kategoriya tanlansa ichki kategoriyalari ham tanlanadi, shuning uchun yig'indi takrorlanmaydi.
 const recipientCount = computed(() => {
     if (form.target_type === 'groups') {
-        const groupIds = new Set(
-            form.group_ids.map(Number)
+        return selectedGroups.value.reduce(
+            (sum, group) => sum + Number(group.subscribers_count ?? 0),
+            0
         )
-
-        return subscribers.value.filter(subscriber => {
-            const groupId = Number(
-                subscriber.subscriber_group_id ??
-                subscriber.group?.id
-            )
-
-            return (
-                subscriber.enabled !== false &&
-                groupIds.has(groupId)
-            )
-        }).length
     }
 
     if (form.target_type === 'individual') {
-        return selectedSubscribers.value.filter(
-            subscriber => subscriber.enabled !== false
-        ).length
+        return picked.value.filter(subscriber => subscriber.enabled !== false).length
     }
 
-    return subscribers.value.filter(
-        subscriber => subscriber.enabled !== false
-    ).length
+    return totalActive.value
 })
 
 async function loadData() {
@@ -108,18 +93,18 @@ async function loadData() {
             trunkResponse,
             audioResponse,
             groupResponse,
-            subscriberResponse,
+            activeResponse,
         ] = await Promise.all([
             sipTrunkService.getAll(),
             audioService.getAll(),
             subscriberGroupService.getAll(),
-            subscriberService.getAll(),
+            subscriberService.getAll({ page: 1, per_page: 1, enabled: 1 }),
         ])
 
         trunks.value = trunkResponse.data || []
         audios.value = audioResponse.data || []
         groups.value = groupResponse.data || []
-        subscribers.value = subscriberResponse.data || []
+        totalActive.value = Number(activeResponse.total ?? 0)
     } catch (e) {
         error.value =
             e.response?.data?.message ||
@@ -187,18 +172,6 @@ function toggleGroup(id) {
     }
 
     form.group_ids = [...selectedIds]
-} 
-
-function toggleSubscriber(id) {
-    const index = form.subscriber_ids.findIndex(
-        selectedId => String(selectedId) === String(id)
-    )
-
-    if (index === -1) {
-        form.subscriber_ids.push(id)
-    } else {
-        form.subscriber_ids.splice(index, 1)
-    }
 }
 
 function clearSelection(type) {
@@ -207,7 +180,7 @@ function clearSelection(type) {
     }
 
     if (type === 'individual') {
-        form.subscriber_ids = []
+        picked.value = []
     }
 }
 
@@ -236,7 +209,7 @@ async function save() {
 
     if (
         form.target_type === 'individual' &&
-        form.subscriber_ids.length === 0
+        picked.value.length === 0
     ) {
         error.value = 'Kamida bitta abonent tanlang.'
         return
@@ -267,7 +240,7 @@ async function save() {
                 ? form.group_ids.map(Number)
                 : [],
             subscriber_ids: form.target_type === 'individual'
-                ? form.subscriber_ids.map(Number)
+                ? picked.value.map(subscriber => Number(subscriber.id))
                 : [],
             max_concurrent_calls: concurrency,
             max_attempts: attempts,
@@ -560,69 +533,13 @@ onMounted(loadData)
 
 
 
-                
 
-                <div v-if="form.target_type === 'individual'" class="recipient-picker">
-                    <div class="recipient-picker-header">
-                        <div>
-                            <h3>Abonentlarni tanlang</h3>
-                            <p>Qo‘ng‘iroq yuboriladigan abonentlarni belgilang.</p>
-                        </div>
-                        <span class="selection-count">
-                            {{ form.subscriber_ids.length }} tanlandi
-                        </span>
-                    </div>
 
-                    <div v-if="subscribers.length" class="recipient-list">
-                        <label
-                            v-for="subscriber in subscribers"
-                            :key="subscriber.id"
-                            class="recipient-row"
-                            :class="{
-                                'recipient-row-selected': form.subscriber_ids.some(
-                                    id => String(id) === String(subscriber.id)
-                                )
-                            }"
-                        >
-                            <input
-                                type="checkbox"
-                                :checked="form.subscriber_ids.some(
-                                    id => String(id) === String(subscriber.id)
-                                )"
-                                @change="toggleSubscriber(subscriber.id)"
-                            />
-                            <span class="recipient-checkbox-mark"></span>
-                            <span class="recipient-avatar">
-                                {{ (subscriber.name || '?').trim().charAt(0).toUpperCase() }}
-                            </span>
-                            <span class="recipient-row-main">
-                                <strong>{{ subscriber.name }}</strong>
-                                <small>{{ subscriber.group?.name || 'Kategoriya yo‘q' }}</small>
-                            </span>
-                            <span
-                                class="subscriber-status"
-                                :class="subscriber.enabled === false ? 'status-disabled' : 'status-enabled'"
-                            >
-                                {{ subscriber.enabled === false ? 'Nofaol' : 'Faol' }}
-                            </span>
-                        </label>
-                    </div>
-
-                    <div v-else class="empty-selection">
-                        Abonentlar topilmadi. Avval abonent qo‘shing.
-                    </div>
-
-                    <div class="recipient-picker-footer">
-                        <span>{{ recipientDescription }}</span>
-                        <button
-                            type="button"
-                            class="text-button"
-                            @click="clearSelection('individual')"
-                        >
-                            Tanlovni tozalash
-                        </button>
-                    </div>
-                </div>
+                <SubscriberPicker
+                    v-if="form.target_type === 'individual'"
+                    v-model="picked"
+                    :groups="groups"
+                />
 
                 <div v-if="form.target_type === 'all'" class="all-recipients-note">
                     <span class="all-note-icon">i</span>
@@ -630,7 +547,7 @@ onMounted(loadData)
                         <strong>Barcha faol abonentlar tanlanadi</strong>
                         <p>
                             Campaign bajarilganda tizim abonentlarning faol holatini tekshirishi kerak.
-                            Quyidagi son yuklangan abonentlar ro‘yxatidan hisoblanadi.
+                            Quyidagi son serverdagi faol abonentlar sonidan olingan.
                         </p>
                     </div>
                     <div class="all-recipient-number">
@@ -752,25 +669,31 @@ onMounted(loadData)
                 >
                     <span>Tanlangan kategoriyalar:</span>
                     <span
-                        v-for="group in selectedGroups"
+                        v-for="group in shownGroups"
                         :key="group.id"
                         class="summary-chip"
                     >
                         {{ group.name }}
                     </span>
+                    <span v-if="selectedGroups.length > CHIP_LIMIT" class="summary-chip">
+                        va yana {{ selectedGroups.length - CHIP_LIMIT }} ta
+                    </span>
                 </div>
 
                 <div
-                    v-if="form.target_type === 'individual' && selectedSubscribers.length"
+                    v-if="form.target_type === 'individual' && picked.length"
                     class="summary-selected-list"
                 >
                     <span>Tanlangan abonentlar:</span>
                     <span
-                        v-for="subscriber in selectedSubscribers"
+                        v-for="subscriber in shownPicked"
                         :key="subscriber.id"
                         class="summary-chip"
                     >
                         {{ subscriber.name }}
+                    </span>
+                    <span v-if="picked.length > CHIP_LIMIT" class="summary-chip">
+                        va yana {{ picked.length - CHIP_LIMIT }} ta
                     </span>
                 </div>
             </section>

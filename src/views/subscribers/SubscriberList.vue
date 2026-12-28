@@ -19,8 +19,17 @@ import subscriberGroupService from '../../services/subscriberGroupService'
 
 const router = useRouter()
 
+const PER_PAGE = 50
+const EXPORT_PER_PAGE = 500
+const IMPORT_CHUNK = 200
+const PREVIEW_LIMIT = 100
+
 const subscribers = ref([])
 const groups = ref([])
+
+const page = ref(1)
+const lastPage = ref(1)
+const total = ref(0)
 
 const loading = ref(false)
 const error = ref('')
@@ -66,8 +75,42 @@ const importFile = ref(null)
 const importPreview = ref([])
 const importing = ref(false)
 const importResult = ref(null)
+const importProgress = ref({ done: 0, total: 0 })
+const exporting = ref(false)
 
 const filteredSubscribers = computed(() => subscribers.value)
+
+// Server abonentlarni kategoriya bo'yicha tartiblab beradi; kategoriya o'zgargan joyga sarlavha qator qo'yiladi.
+const tableRows = computed(() => {
+    const result = []
+    let previous = Symbol('start')
+
+    for (const subscriber of subscribers.value) {
+        const key = subscriber.subscriber_group_id ?? null
+
+        if (key !== previous) {
+            previous = key
+
+            const group = key == null
+                ? null
+                : groups.value.find(item => String(item.id) === String(key)) || subscriber.group
+
+            result.push({
+                type: 'header',
+                key: `h-${key ?? 'none'}-${subscriber.id}`,
+                label: group ? getGroupLabel(group) : 'Kategoriyasiz',
+                count: group?.subscribers_count,
+            })
+        }
+
+        result.push({ type: 'subscriber', key: `s-${subscriber.id}`, subscriber })
+    }
+
+    return result
+})
+
+const previewRows = computed(() => importPreview.value.slice(0, PREVIEW_LIMIT))
+const shownErrors = computed(() => (importResult.value?.errors || []).slice(0, 100))
 
 // Har qanday chuqurlikdagi kategoriyalarni daraxt bo‘yicha tekis ro‘yxatga aylantiradi.
 // depth qiymati UI da ichki kategoriyalarni surib ko‘rsatish uchun ishlatiladi.
@@ -199,29 +242,43 @@ async function loadGroups() {
     groups.value = Array.isArray(response?.data) ? response.data : []
 }
 
+function buildParams(extra = {}) {
+    const params = { ...extra }
+
+    if (search.value.trim()) {
+        params.search = search.value.trim()
+    }
+
+    if (selectedGroup.value !== '') {
+        params.group_id = selectedGroup.value
+    }
+
+    return params
+}
+
 async function loadSubscribers() {
     loading.value = true
     error.value = ''
 
     try {
-        const params = {}
+        const response = await subscriberService.getAll(
+            buildParams({ page: page.value, per_page: PER_PAGE })
+        )
 
-        if (search.value.trim()) {
-            params.search = search.value.trim()
+        // Oxirgi sahifadagi hamma abonent o'chirilgan bo'lsa, bitta sahifa orqaga qaytamiz.
+        if (response?.last_page && page.value > response.last_page) {
+            page.value = response.last_page
+            return loadSubscribers()
         }
 
-        if (selectedGroup.value !== '') {
-            params.group_id = selectedGroup.value
-        }
-
-        const response = await subscriberService.getAll(params)
-
-        subscribers.value = Array.isArray(response?.data)
-            ? response.data
-            : []
+        subscribers.value = Array.isArray(response?.data) ? response.data : []
+        total.value = Number(response?.total ?? subscribers.value.length)
+        lastPage.value = Number(response?.last_page ?? 1)
     } catch (err) {
         console.error('Abonentlarni yuklash xatosi:', err)
         subscribers.value = []
+        total.value = 0
+        lastPage.value = 1
         error.value = getErrorMessage(
             err,
             'Abonentlarni yuklashda xatolik yuz berdi.'
@@ -229,6 +286,25 @@ async function loadSubscribers() {
     } finally {
         loading.value = false
     }
+}
+
+// Qidiruv yoki kategoriya o'zgarsa, 1-sahifadan boshlanadi.
+function applyFilters() {
+    page.value = 1
+    return loadSubscribers()
+}
+
+function goToPage(value) {
+    if (value < 1 || value > lastPage.value || value === page.value) return
+
+    page.value = value
+    loadSubscribers()
+}
+
+// Kategoriya kartasini bosish: shu kategoriya (va ichkilari) bo'yicha filtr; yana bossa, filtr olinadi.
+function selectGroup(group) {
+    selectedGroup.value = String(selectedGroup.value) === String(group.id) ? '' : group.id
+    applyFilters()
 }
 
 async function loadAll() {
@@ -265,7 +341,7 @@ async function deleteSubscriber(subscriber) {
 
     try {
         await subscriberService.delete(subscriber.id)
-        await loadSubscribers()
+        await Promise.all([loadSubscribers(), loadGroups()])
     } catch (err) {
         console.error('Abonentni o‘chirish xatosi:', err)
         window.alert(
@@ -523,31 +599,60 @@ async function startImport() {
     }
 
     importing.value = true
+    importResult.value = null
+
+    const list = importPreview.value
+    const totals = { total: list.length, added: 0, updated: 0, skipped: 0, errors: [] }
+
+    importProgress.value = { done: 0, total: list.length }
 
     try {
-        const response = await subscriberService.importSubscribers(importPreview.value)
+        // 2000 qatorni bitta so'rovda yubormaymiz: 200 tadan bo'lib, ketma-ket.
+        for (let start = 0; start < list.length; start += IMPORT_CHUNK) {
+            const chunk = list.slice(start, start + IMPORT_CHUNK)
 
-        // Xizmat Laravel javobini to‘g‘ridan-to‘g‘ri yoki data ichida qaytarishi mumkin.
-        const outer = response?.data ?? response ?? {}
-        const result = outer?.data && typeof outer.data === 'object'
-            ? outer.data
-            : outer
+            let response
 
-        importResult.value = {
-            total: Number(result.total ?? importPreview.value.length),
-            added: Number(result.added ?? 0),
-            updated: Number(result.updated ?? 0),
-            skipped: Number(result.skipped ?? 0),
-            errors: Array.isArray(result.errors) ? result.errors : [],
+            try {
+                response = await subscriberService.importSubscribers(chunk)
+            } catch (err) {
+                console.error('Excel import xatosi:', err)
+                totals.errors.push({
+                    row: start + 2,
+                    message: `${start + 1}–${start + chunk.length}-qatorlar yuborilmadi: ` +
+                        getErrorMessage(err, 'server xatosi.'),
+                })
+                break
+            }
+
+            // Xizmat Laravel javobini to‘g‘ridan-to‘g‘ri yoki data ichida qaytarishi mumkin.
+            const outer = response?.data ?? response ?? {}
+            const result = outer?.data && typeof outer.data === 'object'
+                ? outer.data
+                : outer
+
+            totals.added += Number(result.added ?? 0)
+            totals.updated += Number(result.updated ?? 0)
+            totals.skipped += Number(result.skipped ?? 0)
+
+            for (const item of Array.isArray(result.errors) ? result.errors : []) {
+                // Serverdagi qator raqami shu bo'lakka nisbatan; faylga nisbatan qilamiz.
+                totals.errors.push(
+                    item && typeof item === 'object' && item.row
+                        ? { ...item, row: start + Number(item.row) - 1 }
+                        : item
+                )
+            }
+
+            importProgress.value = { done: start + chunk.length, total: list.length }
         }
 
+        importResult.value = totals
         importPreview.value = []
+        page.value = 1
+        selectedGroup.value = ''
+        search.value = ''
         await loadAll()
-    } catch (err) {
-        console.error('Excel import xatosi:', err)
-        window.alert(
-            getErrorMessage(err, 'Excel import qilishda xatolik yuz berdi.')
-        )
     } finally {
         importing.value = false
     }
@@ -555,8 +660,32 @@ async function startImport() {
 
 // Excel eksport: import fayli bilan bir xil ustunlar (# | Kategoriya | Ism | Telefon),
 // shuning uchun eksport qilingan faylni qayta import qilsa bo'ladi.
-function exportSubscribers() {
-    const list = subscribers.value || []
+async function exportSubscribers() {
+    exporting.value = true
+
+    let list = []
+
+    try {
+        // Eksport hamma sahifalarni (joriy filtr bilan) 500 tadan yuklab oladi.
+        let current = 1
+        let last = 1
+
+        do {
+            const response = await subscriberService.getAll(
+                buildParams({ page: current, per_page: EXPORT_PER_PAGE })
+            )
+
+            list = list.concat(Array.isArray(response?.data) ? response.data : [])
+            last = Number(response?.last_page ?? 1)
+            current++
+        } while (current <= last)
+    } catch (err) {
+        console.error('Eksport xatosi:', err)
+        window.alert(getErrorMessage(err, 'Abonentlarni yuklashda xatolik yuz berdi.'))
+        return
+    } finally {
+        exporting.value = false
+    }
 
     if (!list.length) {
         window.alert('Eksport qilish uchun abonent yo‘q.')
@@ -644,8 +773,8 @@ function exportSubscribers() {
                     📥 Excel import
                 </button>
 
-                <button class="btn btn-secondary" type="button" @click="exportSubscribers">
-                    📤 Excel eksport
+                <button class="btn btn-secondary" type="button" :disabled="exporting" @click="exportSubscribers">
+                    {{ exporting ? 'Tayyorlanmoqda...' : '📤 Excel eksport' }}
                 </button>
 
                 <input ref="importFile" type="file" accept=".xlsx,.xls" hidden @change="handleExcelImport" />
@@ -657,10 +786,10 @@ function exportSubscribers() {
                 <div class="search-box">
                     <Search :size="18" />
                     <input v-model="search" type="text" placeholder="Ism yoki telefon bo‘yicha qidirish..."
-                        class="form-control" @keyup.enter="loadSubscribers" />
+                        class="form-control" @keyup.enter="applyFilters" />
                 </div>
 
-                <select v-model="selectedGroup" class="form-control group-filter" @change="loadSubscribers">
+                <select v-model="selectedGroup" class="form-control group-filter" @change="applyFilters">
                     <option value="">Barcha bo‘limlar</option>
                     <option v-for="group in displayGroups" :key="group.id" :value="group.id">
                         {{ '　'.repeat(group.depth || 0) }}{{ group.depth ? '↳ ' : '' }}{{ getGroupLabel(group) }}
@@ -668,7 +797,7 @@ function exportSubscribers() {
                     </option>
                 </select>
 
-                <button class="btn btn-secondary" type="button" @click="loadSubscribers">
+                <button class="btn btn-secondary" type="button" @click="applyFilters">
                     <Search :size="17" />
                     Qidirish
                 </button>
@@ -706,10 +835,12 @@ function exportSubscribers() {
 
             <div v-show="categoriesOpen">
             <div v-if="displayGroups.length" class="groups-grid">
-                <div v-for="group in displayGroups" :key="group.id" class="group-card" :class="{
+                <div v-for="group in displayGroups" :key="group.id" class="group-card group-card--clickable" :class="{
                     'group-disabled': !group.enabled,
-                    'group-child': group.parent_id != null
-                }">
+                    'group-child': group.parent_id != null,
+                    'group-card--active': String(selectedGroup) === String(group.id)
+                }" role="button" tabindex="0" :title="`${getGroupLabel(group)} abonentlarini ko‘rsatish`"
+                    @click="selectGroup(group)" @keyup.enter="selectGroup(group)">
                     <div class="group-card-icon">
                         <Users :size="20" />
                     </div>
@@ -727,7 +858,7 @@ function exportSubscribers() {
                         </span>
                     </div>
 
-                    <div class="group-card-actions">
+                    <div class="group-card-actions" @click.stop>
                         <button class="icon-btn" title="Tahrirlash" type="button" @click="openEditGroup(group)">
                             <Pencil :size="16" />
                         </button>
@@ -755,7 +886,7 @@ function exportSubscribers() {
                 <div>
                     <h2>
                         Abonentlar
-                        <span class="count-badge">{{ filteredSubscribers.length }}</span>
+                        <span class="count-badge">{{ total }}</span>
                     </h2>
                 </div>
             </div>
@@ -768,7 +899,7 @@ function exportSubscribers() {
                 Abonentlar yuklanmoqda...
             </div>
 
-            <div v-else-if="filteredSubscribers.length === 0" class="empty-state">
+            <div v-else-if="tableRows.length === 0" class="empty-state">
                 <Users :size="42" />
                 <h3>Abonentlar topilmadi</h3>
                 <p>Hozircha abonent mavjud emas yoki qidiruv natija bermadi.</p>
@@ -786,23 +917,30 @@ function exportSubscribers() {
                             <th>ID</th>
                             <th>Ism</th>
                             <th>Telefon</th>
-                            <th>Kategoriya</th>
                             <th>Holat</th>
                             <th>Amallar</th>
                         </tr>
                     </thead>
 
                     <tbody>
-                        <tr v-for="subscriber in filteredSubscribers" :key="subscriber.id">
-                            <td>{{ subscriber.id }}</td>
+                        <template v-for="row in tableRows" :key="row.key">
+                        <tr v-if="row.type === 'header'" class="group-header-row">
+                            <td colspan="5">
+                                <strong>{{ row.label }}</strong>
+                                <span v-if="row.count != null" class="group-header-count">{{ row.count }} abonent</span>
+                            </td>
+                        </tr>
+
+                        <tr v-else>
+                            <td>{{ row.subscriber.id }}</td>
 
                             <td>
-                                <strong>{{ subscriber.name }}</strong>
+                                <strong>{{ row.subscriber.name }}</strong>
                             </td>
 
                             <td>
-                                <div v-if="getSubscriberPhones(subscriber).length" class="subscriber-phone-list">
-                                    <div v-for="phone in getSubscriberPhones(subscriber)" :key="phone.id ?? phone.phone"
+                                <div v-if="getSubscriberPhones(row.subscriber).length" class="subscriber-phone-list">
+                                    <div v-for="phone in getSubscriberPhones(row.subscriber)" :key="phone.id ?? phone.phone"
                                         class="subscriber-phone-item">
                                         <span class="subscriber-phone-number" :class="{
                                             'subscriber-phone-primary': phone.is_primary
@@ -825,31 +963,48 @@ function exportSubscribers() {
                                 </span>
                             </td>
 
-                            <td>{{ getGroupLabel(subscriber.group) }}</td>
-
                             <td>
                                 <span class="status-badge"
-                                    :class="subscriber.enabled ? 'status-success' : 'status-disabled'">
-                                    {{ subscriber.enabled ? 'Faol' : 'Nofaol' }}
+                                    :class="row.subscriber.enabled ? 'status-success' : 'status-disabled'">
+                                    {{ row.subscriber.enabled ? 'Faol' : 'Nofaol' }}
                                 </span>
                             </td>
 
                             <td>
                                 <div class="table-actions">
                                     <button class="icon-btn" title="Tahrirlash" type="button"
-                                        @click="editSubscriber(subscriber.id)">
+                                        @click="editSubscriber(row.subscriber.id)">
                                         <Pencil :size="17" />
                                     </button>
 
                                     <button class="icon-btn danger" title="O‘chirish" type="button"
-                                        @click="deleteSubscriber(subscriber)">
+                                        @click="deleteSubscriber(row.subscriber)">
                                         <Trash2 :size="17" />
                                     </button>
                                 </div>
                             </td>
                         </tr>
+                        </template>
                     </tbody>
                 </table>
+            </div>
+
+            <div v-if="!loading && total > 0" class="cs-pager">
+                <span>
+                    Jami: {{ total }} ta abonent · {{ page }} / {{ lastPage }}-sahifa
+                </span>
+
+                <div class="cs-pager-buttons">
+                    <button type="button" class="btn btn-secondary" :disabled="page <= 1 || loading"
+                        @click="goToPage(page - 1)">
+                        ← Oldingi
+                    </button>
+
+                    <button type="button" class="btn btn-secondary" :disabled="page >= lastPage || loading"
+                        @click="goToPage(page + 1)">
+                        Keyingi →
+                    </button>
+                </div>
             </div>
         </div>
 
@@ -917,7 +1072,7 @@ function exportSubscribers() {
                 <div>
                     <h3>Excel import</h3>
                     <p>
-                        {{ importPreview.length }} ta qator topildi.
+                        {{ importPreview.length }} ta qator topildi<template v-if="importPreview.length > PREVIEW_LIMIT"> (dastlabki {{ PREVIEW_LIMIT }} tasi ko‘rsatilmoqda)</template>.
                         Import qilishdan oldin ma’lumotlarni tekshiring.
                         Fayl ustunlari: <strong># | Kategoriya | Ism | Telefon</strong>.
                         Ikkita raqam bo‘lsa, ularni <strong>;</strong> bilan ajrating
@@ -942,7 +1097,7 @@ function exportSubscribers() {
                     </thead>
 
                     <tbody>
-                        <tr v-for="(row, index) in importPreview" :key="index">
+                        <tr v-for="(row, index) in previewRows" :key="index">
                             <td>{{ index + 1 }}</td>
                             <td>{{ row.category }}</td>
                             <td>{{ row.name }}</td>
@@ -954,7 +1109,9 @@ function exportSubscribers() {
 
             <div class="actions">
                 <button class="btn btn-primary" type="button" :disabled="importing" @click="startImport">
-                    {{ importing ? 'Import qilinmoqda...' : 'Import qilish' }}
+                    {{ importing
+                        ? `Import qilinmoqda... ${importProgress.done} / ${importProgress.total}`
+                        : 'Import qilish' }}
                 </button>
 
                 <button class="btn" type="button" :disabled="importing" @click="clearImport">
@@ -992,11 +1149,37 @@ function exportSubscribers() {
             <div v-if="importResult.errors.length" class="import-errors">
                 <h4>Xatoliklar</h4>
                 <ul>
-                    <li v-for="(item, index) in importResult.errors" :key="item.row ?? index">
+                    <li v-for="(item, index) in shownErrors" :key="item.row ?? index">
                         {{ item.row ? `${item.row}-qator: ` : '' }}{{ item.message || item }}
                     </li>
                 </ul>
+                <p v-if="importResult.errors.length > shownErrors.length" class="section-description">
+                    … va yana {{ importResult.errors.length - shownErrors.length }} ta xatolik.
+                </p>
             </div>
         </div>
     </div>
 </template>
+
+<style scoped>
+.group-card--clickable {
+    cursor: pointer;
+}
+
+.group-card--active {
+    outline: 2px solid var(--primary, #2563eb);
+    outline-offset: -2px;
+}
+
+.group-header-row td {
+    background: var(--bg-muted, rgba(127, 127, 127, 0.1));
+    padding-top: 8px;
+    padding-bottom: 8px;
+}
+
+.group-header-count {
+    margin-left: 10px;
+    font-size: 12px;
+    opacity: 0.7;
+}
+</style>
