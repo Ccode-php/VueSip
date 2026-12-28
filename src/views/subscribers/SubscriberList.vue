@@ -84,6 +84,7 @@ const filteredSubscribers = computed(() => subscribers.value)
 const tableRows = computed(() => {
     const result = []
     let previous = Symbol('start')
+    let number = (page.value - 1) * PER_PAGE
 
     for (const subscriber of subscribers.value) {
         const key = subscriber.subscriber_group_id ?? null
@@ -103,7 +104,7 @@ const tableRows = computed(() => {
             })
         }
 
-        result.push({ type: 'subscriber', key: `s-${subscriber.id}`, subscriber })
+        result.push({ type: 'subscriber', key: `s-${subscriber.id}`, subscriber, no: ++number })
     }
 
     return result
@@ -914,7 +915,7 @@ async function exportSubscribers() {
                 <table class="table">
                     <thead>
                         <tr>
-                            <th>ID</th>
+                            <th>#</th>
                             <th>Ism</th>
                             <th>Telefon</th>
                             <th>Holat</th>
@@ -932,7 +933,7 @@ async function exportSubscribers() {
                         </tr>
 
                         <tr v-else>
-                            <td>{{ row.subscriber.id }}</td>
+                            <td>{{ row.no }}</td>
 
                             <td>
                                 <strong>{{ row.subscriber.name }}</strong>

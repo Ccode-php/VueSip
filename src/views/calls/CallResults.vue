@@ -137,14 +137,14 @@ async function exportToExcel() {
 
                 if (first) number += 1
 
-                // Abonent ma'lumoti va holati faqat birinchi qatorda; keyingi raqam o'z qatorida
+                // Filtr/saralash ishlashi uchun abonent ma'lumoti va holati HAR BIR qatorda takrorlanadi
                 rows.push({
-                    '#': first ? number : '',
-                    'Kampaniya': first ? (g.campaign?.name || '') : '',
-                    'Kategoriya': first ? (g.group_name || '') : '',
-                    'Abonent': first ? g.name : '',
+                    '#': number,
+                    'Kampaniya': g.campaign?.name || '',
+                    'Kategoriya': g.group_name || '',
+                    'Abonent': g.name,
                     'Raqam': item.phone,
-                    'Holat': first ? groupStatus(g).label : '',
+                    'Holat': groupStatus(g).label,
                     'Urinish': `${item.attempt} / ${item.max_attempts}`,
                     'Davomiyligi': formatDuration(item.duration),
                     'Boshlangan': formatDateTime(item.started_at),
@@ -155,6 +155,11 @@ async function exportToExcel() {
         }
 
         const worksheet = XLSX.utils.json_to_sheet(rows)
+
+        // Sarlavhada filtr tugmalari (Holat: Javob berdi / Javob bermadi / Jarayonda va h.k.)
+        const lastRow = Math.max(rows.length, 1)
+        worksheet['!autofilter'] = { ref: `A1:K${lastRow + 1}` }
+        worksheet['!cols'] = [6, 22, 18, 26, 16, 14, 10, 13, 18, 18, 48].map(wch => ({ wch }))
         const workbook = XLSX.utils.book_new()
 
         XLSX.utils.book_append_sheet(workbook, worksheet, 'Hisobot')
